@@ -1,2 +1,3 @@
 # Multi-Company Hub Python Requirements
-# Standard library is used (zero external dependencies)
+# Production PostgreSQL adapter
+psycopg2-binary>=2.9.9

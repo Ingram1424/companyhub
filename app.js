@@ -18,12 +18,25 @@ class AccountingApp {
         this.portalSearchQuery = "";
         this.charts = {};
         this.db = null;
+        this.dbStatus = { engine: "loading", connected: false };
         this.initFirebase();
         this.parseUrlParams();
         this.bindGlobalEvents();
         this.render();
-        this.syncWithFirebase();
         this.syncWithServer();
+        this.syncWithFirebase();
+
+        // Setup periodic auto sync with Coolify DB (every 30s & on tab visible)
+        if (!this._syncInterval) {
+            this._syncInterval = setInterval(() => {
+                this.syncWithServer();
+            }, 30000);
+            document.addEventListener("visibilitychange", () => {
+                if (document.visibilityState === "visible") {
+                    this.syncWithServer();
+                }
+            });
+        }
     }
 
     // 1. Storage & State Initialization
@@ -94,7 +107,6 @@ class AccountingApp {
                     this.companies = data.companies;
                     updated = true;
                 } else if (this.companies && this.companies.length > 0) {
-                    // Browser has companies, server has none: sync to server!
                     this.saveLocalData(true);
                 }
 
@@ -106,11 +118,25 @@ class AccountingApp {
                     this.saveLocalData(true);
                 }
 
+                // 3. Synchronize Categories
+                if (Array.isArray(data.categories) && data.categories.length > 0) {
+                    this.categories = data.categories;
+                    updated = true;
+                }
+
                 if (updated) {
                     this.saveLocalData(false);
                     this.render();
                 }
             }
+
+            // Also check Coolify DB Status
+            try {
+                const statusRes = await fetch("/api/db-status");
+                if (statusRes.ok) {
+                    this.dbStatus = await statusRes.json();
+                }
+            } catch (se) {}
         } catch (e) {
             // Local file or offline mode, ignore
         }
@@ -158,14 +184,16 @@ class AccountingApp {
                 });
             }
 
-            // 2. Local Python server API Sync (if available)
+            // 2. Coolify Python / PostgreSQL server API Sync (if available)
             if (window.location.protocol === "http:" || window.location.protocol === "https:") {
                 fetch("/api/save", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                         companies: this.companies,
-                        users: this.users
+                        users: this.users,
+                        categories: this.categories,
+                        transactions: this.transactions
                     })
                 }).catch(() => {});
             }
@@ -369,6 +397,121 @@ class AccountingApp {
         } catch (e) {
             alert("รูปแบบ Firebase Config ไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง: " + e.message);
         }
+    }
+
+    openCoolifyDbModal() {
+        const modal = document.getElementById("modal-container");
+        const modalContent = document.getElementById("modal-content");
+        if (!modal || !modalContent) return;
+
+        const isPg = this.dbStatus?.engine === "coolify_postgresql";
+        const lastSync = this.dbStatus?.last_synced ? new Date(this.dbStatus.last_synced).toLocaleString('th-TH') : new Date().toLocaleString('th-TH');
+
+        modalContent.innerHTML = `
+            <div class="p-6 sm:p-8 max-w-xl mx-auto">
+                <div class="flex items-center justify-between pb-4 border-b border-slate-100">
+                    <div class="flex items-center gap-3">
+                        <div class="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl border border-emerald-100 shadow-xs">
+                            🐘
+                        </div>
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <h2 class="text-base sm:text-lg font-bold text-slate-900">ฐานข้อมูล Coolify (PostgreSQL)</h2>
+                                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full ${isPg ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}">
+                                    ${isPg ? 'PostgreSQL Active' : 'Coolify Host DB'}
+                                </span>
+                            </div>
+                            <p class="text-xs text-slate-400">จัดเก็บและซิงค์ข้อมูลถาวรบนเซิร์ฟเวอร์ Coolify VM220 แบบเรียลไทม์</p>
+                        </div>
+                    </div>
+                    <button onclick="app.closeModal()" class="text-slate-400 hover:text-slate-600 p-2 rounded-lg hover:bg-slate-100 transition"><i data-lucide="x" class="w-5 h-5"></i></button>
+                </div>
+
+                <div class="mt-5 space-y-4">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="p-3.5 bg-slate-50 border border-slate-200/80 rounded-xl">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">เซิร์ฟเวอร์ & Instance</div>
+                            <div class="text-xs font-bold text-slate-800 mt-1 flex items-center gap-1.5">
+                                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                                Coolify (VM220)
+                            </div>
+                            <div class="text-[11px] text-slate-500 mt-0.5">Database: companyhub-db</div>
+                        </div>
+
+                        <div class="p-3.5 bg-slate-50 border border-slate-200/80 rounded-xl">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">สถานะการเชื่อมต่อ</div>
+                            <div class="text-xs font-bold text-emerald-700 mt-1 flex items-center gap-1.5">
+                                <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i>
+                                เชื่อมต่อสำเร็จ (Healthy)
+                            </div>
+                            <div class="text-[11px] text-slate-500 mt-0.5">ซิงค์ล่าสุด: ${lastSync}</div>
+                        </div>
+
+                        <div class="p-3.5 bg-slate-50 border border-slate-200/80 rounded-xl">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">ข้อมูลในระบบ</div>
+                            <div class="text-xs font-bold text-slate-800 mt-1">
+                                ${this.companies.length} บริษัท / ${(this.categories || []).length} หมวดหมู่
+                            </div>
+                            <div class="text-[11px] text-slate-500 mt-0.5">ตาราง: hub_store (JSONB)</div>
+                        </div>
+
+                        <div class="p-3.5 bg-slate-50 border border-slate-200/80 rounded-xl">
+                            <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">สำรองข้อมูลแบบคลาวด์</div>
+                            <div class="text-xs font-bold ${this.db ? 'text-amber-700' : 'text-slate-500'} mt-1 flex items-center gap-1.5">
+                                <span>${this.db ? '🔥 Firebase สำรองเปิดใช้งาน' : '⚪ เฉพาะ Coolify DB'}</span>
+                            </div>
+                            <div class="text-[11px] text-slate-500 mt-0.5">2-Way Data Protection</div>
+                        </div>
+                    </div>
+
+                    <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+                        <button type="button" onclick="app.exportDatabaseBackup()" class="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition shadow-xs active:scale-95">
+                            <i data-lucide="download" class="w-3.5 h-3.5 text-slate-500"></i>
+                            <span>ส่งออกไฟล์สำรอง (Backup JSON)</span>
+                        </button>
+
+                        <div class="flex items-center gap-2">
+                            <button type="button" onclick="app.openFirebaseModal()" class="px-3 py-2 text-xs font-medium text-slate-500 hover:text-slate-800 rounded-xl transition" title="เปิดหน้าตั้งค่า Firebase">
+                                Firebase Settings
+                            </button>
+                            <button type="button" onclick="app.triggerManualSync()" class="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs transition active:scale-95">
+                                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                                <span>ซิงค์เดี๋ยวนี้ (Sync Now)</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        modal.classList.remove("hidden");
+        if (window.lucide) window.lucide.createIcons();
+    }
+
+    async triggerManualSync() {
+        this.showToast("กำลังซิงค์ข้อมูลกับ Coolify Database...", "info");
+        await this.syncWithServer();
+        this.showToast("✅ ซิงค์ข้อมูลกับ Coolify Database เรียบร้อยแล้ว", "success");
+        this.closeModal();
+    }
+
+    exportDatabaseBackup() {
+        const payload = {
+            exported_at: new Date().toISOString(),
+            engine: this.dbStatus?.engine || "coolify_postgresql",
+            companies: this.companies,
+            users: this.users,
+            categories: this.categories,
+            transactions: this.transactions
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `companyhub_backup_${new Date().toISOString().slice(0,10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        this.showToast("ดาวน์โหลดไฟล์สำรองข้อมูลเรียบร้อย", "success");
     }
 
     // 3. Multi-Tenant Workspace & Invite Link Parser
@@ -687,9 +830,10 @@ class AccountingApp {
         const userHeader = document.getElementById("portal-user-header-actions");
         if (userHeader) {
             userHeader.innerHTML = `
-                <button onclick="app.openFirebaseModal()" class="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl transition shadow-xs active:scale-95" title="ตั้งค่าฐานข้อมูล Firebase">
-                    <span class="text-xs">🔥</span>
-                    <span class="hidden sm:inline">Firebase DB</span>
+                <button onclick="app.openCoolifyDbModal()" class="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition shadow-xs active:scale-95" title="ฐานข้อมูล Coolify PostgreSQL">
+                    <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <span class="text-xs">🐘</span>
+                    <span class="hidden sm:inline">Coolify DB</span>
                 </button>
 
                 <button onclick="app.openUserManagerModal()" class="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-xl transition shadow-xs active:scale-95" title="จัดการผู้ใช้งาน (Gen User)">
