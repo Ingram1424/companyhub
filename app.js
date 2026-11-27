@@ -162,7 +162,27 @@ class AccountingApp {
         }
 
         if (syncServer) {
-            // 1. Direct Cloud Sync to Firebase Firestore
+            // 1. Primary Cloud/Server Sync to Coolify PostgreSQL Database
+            if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+                fetch("/api/save", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        companies: this.companies,
+                        users: this.users,
+                        categories: this.categories,
+                        transactions: this.transactions
+                    })
+                }).then(res => res.json()).then(data => {
+                    if (data && data.success) {
+                        this._lastServerSaveTime = new Date().toISOString();
+                    }
+                }).catch(err => {
+                    console.warn("Coolify DB save warning:", err);
+                });
+            }
+
+            // 2. Optional Silent Firebase Backup (Only if explicitly enabled by user)
             if (this.db) {
                 const now = new Date().toISOString();
                 this._lastLocalSaveTime = now;
@@ -179,23 +199,8 @@ class AccountingApp {
                     }),
                     updated_at: now
                 }, { merge: true }).catch(err => {
-                    console.error("Firebase save error:", err);
-                    this.showToast("บันทึกขึ้น Cloud ไม่สำเร็จ: " + (err.message || err), "error");
+                    console.warn("Optional Firebase mirror sync warning (Coolify DB is active):", err);
                 });
-            }
-
-            // 2. Coolify Python / PostgreSQL server API Sync (if available)
-            if (window.location.protocol === "http:" || window.location.protocol === "https:") {
-                fetch("/api/save", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        companies: this.companies,
-                        users: this.users,
-                        categories: this.categories,
-                        transactions: this.transactions
-                    })
-                }).catch(() => {});
             }
         }
     }
@@ -203,7 +208,7 @@ class AccountingApp {
     // 2. Firebase Cloud Firestore Integration Layer
     initFirebase() {
         const storedFb = localStorage.getItem("mc_firebase_cfg");
-        this.firebaseCfg = storedFb ? JSON.parse(storedFb) : DEFAULT_FIREBASE_CONFIG;
+        this.firebaseCfg = storedFb ? JSON.parse(storedFb) : null;
 
         if (window.firebase && this.firebaseCfg && this.firebaseCfg.projectId) {
             try {
@@ -211,10 +216,12 @@ class AccountingApp {
                     window.firebase.initializeApp(this.firebaseCfg);
                 }
                 this.db = window.firebase.firestore();
-                console.log("🔥 Firebase Firestore connected successfully!");
+                console.log("🔥 Firebase Firestore connected (Optional Mirror)!");
             } catch (err) {
                 console.warn("Firebase init warning:", err);
             }
+        } else {
+            this.db = null;
         }
     }
 
